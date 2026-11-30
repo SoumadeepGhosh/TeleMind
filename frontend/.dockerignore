@@ -1,0 +1,25 @@
+# Git & VCS
+.git
+.gitignore
+
+# Environment & Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Dependencies & Build Outputs
+node_modules
+.next
+out
+.turbo
+coverage
+*.tsbuildinfo
+
+# Logs
+*.log
+logs
+
+# Docker
+Dockerfile
+.dockerignore

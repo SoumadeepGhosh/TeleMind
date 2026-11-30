@@ -50,6 +50,10 @@ export class WhatsappController {
     }
 
     if (this.whatsapp.initError) {
+      const safeError = this.whatsapp.initError
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
       res.type('html').send(`
         <!DOCTYPE html>
         <html lang="en">
@@ -63,19 +67,13 @@ export class WhatsappController {
             h2 { color: #f87171; margin-top: 0; }
             p { color: #94a3b8; line-height: 1.5; }
             pre { background: #0f172a; padding: 1rem; border-radius: 0.5rem; color: #fca5a5; font-size: 0.82rem; text-align: left; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
-            .tip { background: #0369a1; color: white; padding: 0.75rem; border-radius: 0.5rem; font-size: 0.85rem; margin-top: 1rem; text-align: left; }
           </style>
         </head>
         <body>
           <div class="card">
             <h2>⚠️ WhatsApp Client Error</h2>
             <p>The browser could not initialize on the server:</p>
-            <pre>${this.whatsapp.initError}</pre>
-            <div class="tip">
-              💡 <b>How to fix on Render:</b><br>
-              In Render Settings ➡️ Environment, set:<br>
-              <code>PUPPETEER_CACHE_DIR=/opt/render/.cache/puppeteer</code>
-            </div>
+            <pre>${safeError}</pre>
           </div>
         </body>
         </html>

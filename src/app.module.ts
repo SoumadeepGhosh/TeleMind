@@ -8,6 +8,7 @@ import { QueueModule } from './modules/queue/queue.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { WhatsappModule } from './modules/whatsapp/whatsapp.module';
 import { IntegrationsModule } from './modules/integrations/integrations.module';
+import { HealthController } from './health.controller';
 
 @Module({
   imports: [
@@ -21,5 +22,6 @@ import { IntegrationsModule } from './modules/integrations/integrations.module';
     WhatsappModule,
     IntegrationsModule,
   ],
+  controllers: [HealthController],
 })
 export class AppModule {}

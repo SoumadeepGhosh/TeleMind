@@ -97,6 +97,7 @@ export class AiService {
 
       const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
+        signal: AbortSignal.timeout(30_000),
         headers: {
           Authorization: `Bearer ${this.config.groqApiKey}`,
           'Content-Type': 'application/json',
