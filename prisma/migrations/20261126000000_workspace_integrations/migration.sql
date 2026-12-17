@@ -2,7 +2,7 @@ CREATE TYPE "IntegrationProvider" AS ENUM ('TELEGRAM', 'WHATSAPP_DEMO');
 CREATE TYPE "IntegrationStatus" AS ENUM ('PENDING', 'CONNECTED', 'DISCONNECTED', 'ERROR');
 
 CREATE TABLE "integrations" (
-  "id" UUID NOT NULL DEFAULT uuid_generate_v4(),
+  "id" UUID NOT NULL DEFAULT pg_catalog.gen_random_uuid(),
   "organizationId" UUID NOT NULL,
   "provider" "IntegrationProvider" NOT NULL,
   "demoSlot" INTEGER,
