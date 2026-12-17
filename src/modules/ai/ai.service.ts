@@ -29,8 +29,19 @@ export class AiService {
     }
   }
 
-  // In-memory chat history map: key = Chat ID, value = recent messages
+  // Bounded LRU map of recent chat histories: key = Chat ID
+  private static readonly MAX_CHAT_HISTORIES = 500;
   private readonly chatHistories = new Map<string, ChatMessage[]>();
+
+  private setChatHistory(chatId: string, history: ChatMessage[]): void {
+    if (this.chatHistories.has(chatId)) {
+      this.chatHistories.delete(chatId);
+    } else if (this.chatHistories.size >= AiService.MAX_CHAT_HISTORIES) {
+      const oldestKey = this.chatHistories.keys().next().value;
+      if (oldestKey) this.chatHistories.delete(oldestKey);
+    }
+    this.chatHistories.set(chatId, history.slice(-10));
+  }
 
   /**
    * Clears conversation history for a chat
@@ -56,9 +67,12 @@ export class AiService {
       day: 'numeric',
     });
 
+    const formattingRule =
+      'Format your reply cleanly for chat apps (WhatsApp/Telegram): avoid Markdown tables and HTML tags like <br>, use concise bullet points instead, and use real Unicode emojis rather than :shortcode: names.';
+
     const systemPrompt = context
-      ? `You are Soumadeep AI, an intelligent, helpful, and friendly personal AI knowledge and voice assistant.\nCurrent Date: ${currentDate}.\nHere is private context from the user's documents:\n"""\n${context}\n"""\nAnswer accurately based on this context. If the context does not contain the answer, say so politely.`
-      : `You are Soumadeep AI, an intelligent, helpful, and friendly personal AI knowledge and voice assistant.\nCurrent Date: ${currentDate}.`;
+      ? `You are Soumadeep AI, an intelligent, helpful, and friendly personal AI knowledge and voice assistant.\nCurrent Date: ${currentDate}.\n${formattingRule}\nHere is private context from the user's documents:\n"""\n${context}\n"""\nAnswer accurately based on this context. If the context does not contain the answer, say so politely.`
+      : `You are Soumadeep AI, an intelligent, helpful, and friendly personal AI knowledge and voice assistant.\nCurrent Date: ${currentDate}.\n${formattingRule}`;
 
     const runGemini = async (): Promise<string> => {
       if (!this.genAI) throw new Error('Gemini API is not configured.');
@@ -75,7 +89,7 @@ export class AiService {
           { role: 'user', parts: [{ text: fullPrompt }] },
           { role: 'model', parts: [{ text: responseText }] },
         );
-        this.chatHistories.set(chatId, history.slice(-10));
+        this.setChatHistory(chatId, history);
         return responseText;
       }
 
@@ -85,6 +99,7 @@ export class AiService {
 
     const runGroq = async (): Promise<string> => {
       if (!this.config.groqApiKey) throw new Error('Groq API is not configured.');
+      this.logger.log(`⚡ Generating answer via Groq (${this.config.groqModel})...`);
       const history = (chatId ? this.chatHistories.get(chatId) : []) || [];
       const messages: Array<{ role: string; content: string }> = [
         { role: 'system', content: systemPrompt },
@@ -105,7 +120,7 @@ export class AiService {
           model: this.config.groqModel,
           messages,
           temperature: 0.7,
-          max_tokens: 1024,
+          max_tokens: 2048,
         }),
       });
 
@@ -115,14 +130,17 @@ export class AiService {
       }
 
       const data = (await res.json()) as { choices: Array<{ message: { content: string } }> };
-      const responseText = data.choices[0]?.message?.content?.trim() || 'No response generated.';
+      const responseText = data.choices[0]?.message?.content?.trim();
+      if (!responseText) {
+        throw new Error('Groq returned an empty response.');
+      }
 
       if (chatId) {
         history.push(
           { role: 'user', parts: [{ text: prompt }] },
           { role: 'model', parts: [{ text: responseText }] },
         );
-        this.chatHistories.set(chatId, history.slice(-10));
+        this.setChatHistory(chatId, history);
       }
 
       return responseText;
@@ -226,22 +244,7 @@ export class AiService {
    * Converts text into a 768-dimensional dense vector for pgvector storage & search
    */
   async generateEmbedding(text: string): Promise<number[]> {
-    if (this.genAI) {
-      try {
-        const model = this.genAI.getGenerativeModel({ model: 'text-embedding-004' });
-        const result = await model.embedContent(text);
-        if (result.embedding && result.embedding.values) {
-          return result.embedding.values;
-        }
-      } catch (err: unknown) {
-        const errorMsg = err instanceof Error ? err.message : String(err);
-        this.logger.warn(
-          `Gemini embedding warning (${errorMsg}), using local 768-dim semantic vector fallback.`,
-        );
-      }
-    }
-
-    // Resilient normalized 768-dim fallback so indexing never fails
+    // Use local 768-dim semantic vector directly (Gemini text-embedding-004 is retired on v1beta)
     return this.createSemanticVectorFallback(text, 768);
   }
 

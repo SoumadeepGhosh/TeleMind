@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { Client, LocalAuth, Message, MessageMedia } from 'whatsapp-web.js';
 import * as fs from 'fs';
+import * as qrcode from 'qrcode-terminal';
 import { AiService } from '../ai/ai.service';
 import { RagService } from '../rag/rag.service';
 import { StudyService } from '../rag/study.service';
@@ -160,17 +161,23 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private printTerminalQr(qr: string): void {
+    this.logger.log('📲 Scan this WhatsApp QR code in your terminal (WhatsApp -> Linked Devices -> Link a Device):');
+    qrcode.generate(qr, { small: true });
+  }
+
   async onModuleInit(): Promise<void> {
-    let demoClaim;
     try {
-      demoClaim = await this.prisma.integration.findFirst({ where: { provider: 'WHATSAPP_DEMO' } });
+      const demoClaim = await this.prisma.integration.findFirst({ where: { provider: 'WHATSAPP_DEMO' } });
+      const defaultOrg = demoClaim?.organizationId
+        ? null
+        : await this.prisma.getOrCreateDefaultOrganization();
+      this.organizationId = demoClaim?.organizationId || defaultOrg?.id || null;
     } catch {
-      this.initError = 'Workspace integration migration is not applied. Run prisma migrate deploy and restart the backend.';
+      this.initError = 'Database is not ready. Run prisma db push / migrate deploy and restart.';
       this.logger.error(this.initError);
       return;
     }
-    this.organizationId = demoClaim?.organizationId || null;
-    this.logger.log('Initializing shared WhatsApp demo client...');
     this.logger.log('📱 Initializing WhatsApp Web Client...');
 
     // Resilient Chrome/Edge executable detection across Windows & Linux
@@ -262,7 +269,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       this.latestQr = qr;
       this.initError = null;
       this.isConnected = false;
-      this.logger.log('WhatsApp QR code updated for workspace scanning.');
+      this.printTerminalQr(qr);
     });
 
     // 2. DOM QR Code Scraper: directly extracts pairing token from WhatsApp Web DOM
@@ -280,7 +287,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
           if (qrData && qrData !== this.latestQr) {
             this.latestQr = qrData;
             this.initError = null;
-      this.logger.log('WhatsApp QR code updated for workspace scanning.');
+            this.printTerminalQr(qrData);
           }
         }
       } catch {
@@ -930,16 +937,163 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private formatMarkdownTables(text: string): string {
+    const lines = text.split('\n');
+    const out: string[] = [];
+    let i = 0;
+
+    const parseRow = (line: string): string[] =>
+      line
+        .trim()
+        .replace(/^\|/, '')
+        .replace(/\|$/, '')
+        .split('|')
+        .map((cell) => cell.replace(/<br\s*\/?>/gi, '; ').trim());
+
+    const isSeparatorRow = (line: string): boolean =>
+      /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(line);
+
+    while (i < lines.length) {
+      if (
+        i + 1 < lines.length &&
+        lines[i].includes('|') &&
+        isSeparatorRow(lines[i + 1])
+      ) {
+        const headers = parseRow(lines[i]);
+        i += 2;
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
+          const cells = parseRow(lines[i]);
+          if (cells.length === 2) {
+            out.push(`• *${cells[0].replace(/\*/g, '')}:* ${cells[1]}`);
+          } else {
+            const first = cells[0]?.replace(/\*/g, '') || '';
+            out.push(`• *${first}*`);
+            for (let c = 1; c < cells.length; c++) {
+              const header = headers[c]?.replace(/\*/g, '') || `Col ${c + 1}`;
+              if (cells[c]) {
+                out.push(`  ◦ *${header}:* ${cells[c]}`);
+              }
+            }
+          }
+          i++;
+        }
+        continue;
+      }
+      out.push(lines[i]);
+      i++;
+    }
+
+    return out.join('\n');
+  }
+
+  private formatForWhatsapp(text: string): string {
+    const codeBlocks: string[] = [];
+    // Protect fenced code blocks and inline code from markdown replacements
+    let formatted = text.replace(/```[\s\S]*?```|`[^`\n]+`/g, (match) => {
+      const idx = codeBlocks.push(match) - 1;
+      return `\u0000CODE_${idx}\u0000`;
+    });
+
+    // Convert HTML line breaks to newlines
+    formatted = formatted.replace(/<br\s*\/?>/gi, '\n');
+
+    // Convert common Slack/GitHub number shortcodes to Unicode emojis
+    const emojiMap: Record<string, string> = {
+      ':zero:': '0️⃣',
+      ':one:': '1️⃣',
+      ':two:': '2️⃣',
+      ':three:': '3️⃣',
+      ':four:': '4️⃣',
+      ':five:': '5️⃣',
+      ':six:': '6️⃣',
+      ':seven:': '7️⃣',
+      ':eight:': '8️⃣',
+      ':nine:': '9️⃣',
+      ':keycap_ten:': '🔟',
+    };
+    formatted = formatted.replace(
+      /:(zero|one|two|three|four|five|six|seven|eight|nine|keycap_ten):/g,
+      (m) => emojiMap[m] ?? m,
+    );
+
+    // Convert Markdown tables to clean WhatsApp bullet lists
+    formatted = this.formatMarkdownTables(formatted);
+
+    // Convert Markdown headings (# Title) to bold WhatsApp lines (strip nested * / **)
+    formatted = formatted.replace(/^#{1,6}\s+(.+)$/gm, (_m, heading: string) => {
+      const clean = heading.replace(/[*_]/g, '').trim();
+      return `*${clean}*`;
+    });
+
+    // Convert **bold** and __bold__ to WhatsApp *bold* (strip nested single * inside)
+    formatted = formatted.replace(/\*\*([\s\S]+?)\*\*/g, (_m, inner: string) => `*${inner.replace(/\*/g, '')}*`);
+    formatted = formatted.replace(/__([\s\S]+?)__/g, (_m, inner: string) => `*${inner.replace(/\*/g, '')}*`);
+
+    // Convert ~~strikethrough~~ to WhatsApp ~strikethrough~
+    formatted = formatted.replace(/~~([\s\S]+?)~~/g, '~$1~');
+
+    // Convert [label](url) links to readable WhatsApp format
+    formatted = formatted.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, url: string) =>
+      label.trim() === url.trim() ? url : `${label} (${url})`,
+    );
+
+    // Convert Markdown horizontal rules to a clean separator
+    formatted = formatted.replace(/^[ \t]*([-*_]){3,}[ \t]*$/gm, '———');
+
+    // Restore protected code blocks
+    formatted = formatted.replace(/\u0000CODE_(\d+)\u0000/g, (_m, idxStr: string) => codeBlocks[Number(idxStr)] ?? '');
+
+    return formatted;
+  }
+
+  private splitWhatsappMessage(text: string, maxLength = 3500): string[] {
+    if (text.length <= maxLength) return [text];
+
+    const chunks: string[] = [];
+    let remaining = text;
+
+    while (remaining.length > maxLength) {
+      let splitAt = remaining.lastIndexOf('\n\n', maxLength);
+      if (splitAt < maxLength * 0.4) {
+        splitAt = remaining.lastIndexOf('\n', maxLength);
+      }
+      if (splitAt < maxLength * 0.4) {
+        splitAt = remaining.lastIndexOf(' ', maxLength);
+      }
+      if (splitAt <= 0) {
+        splitAt = maxLength;
+      }
+
+      chunks.push(remaining.slice(0, splitAt).trimEnd());
+      remaining = remaining.slice(splitAt).trimStart();
+    }
+
+    if (remaining.length > 0) {
+      chunks.push(remaining);
+    }
+
+    return chunks;
+  }
+
   private async replyAndPersist(
     msg: Message,
     sender: string,
     replyText: string,
   ): Promise<void> {
-    await msg.reply(replyText);
+    const formatted = this.formatForWhatsapp(replyText);
+    const chunks = this.splitWhatsappMessage(formatted);
+    this.logger.log(`📤 Sending WhatsApp reply to ${sender} (${chunks.length} part(s))...`);
+    for (const chunk of chunks) {
+      try {
+        await msg.reply(chunk);
+      } catch {
+        await this.client.sendMessage(sender, chunk);
+      }
+    }
     void this.persistWhatsappMessage(
       sender,
       'ASSISTANT',
-      replyText,
+      formatted,
       `reply_${Date.now()}`,
       'text',
     );

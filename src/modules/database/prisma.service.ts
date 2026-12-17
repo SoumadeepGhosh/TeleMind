@@ -42,7 +42,10 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
         defaultUser = await this.user.findFirst();
       }
 
-      // 2. Ensure a default KnowledgeBase exists
+      // 2. Ensure a default Organization exists
+      await this.getOrCreateDefaultOrganization();
+
+      // 3. Ensure a default KnowledgeBase exists
       const defaultKb = await this.knowledgeBase.upsert({
         where: { slug: 'default' },
         update: {},
@@ -78,6 +81,16 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.warn(`⚠️ Error in seedDefaults: ${msg}`);
     }
+  }
+
+  async getOrCreateDefaultOrganization() {
+    const existing = await this.organization.findFirst({ orderBy: { createdAt: 'asc' } });
+    if (existing) return existing;
+    return this.organization.upsert({
+      where: { slug: 'default' },
+      update: {},
+      create: { name: 'TeleMind', slug: 'default' },
+    });
   }
 
   async onModuleDestroy(): Promise<void> {

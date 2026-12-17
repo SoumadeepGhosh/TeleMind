@@ -4,6 +4,7 @@ import { AiService } from '../ai/ai.service';
 import { RagService } from '../rag/rag.service';
 import { StudyService } from '../rag/study.service';
 import { PrismaService } from '../database/prisma.service';
+import { ConfigService } from '../../config/config.service';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { DOCUMENT_QUEUE_NAME } from '../queue/queue.module';
@@ -22,18 +23,18 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     private readonly rag: RagService,
     private readonly study: StudyService,
     private readonly prisma: PrismaService,
+    private readonly config: ConfigService,
     @InjectQueue(DOCUMENT_QUEUE_NAME) private readonly docQueue: Queue,
   ) {}
 
   async onModuleInit(): Promise<void> {
-    let integrations;
+    let integrations: Awaited<ReturnType<typeof this.prisma.integration.findMany>> = [];
     try {
       integrations = await this.prisma.integration.findMany({
         where: { provider: 'TELEGRAM', credentialsEncrypted: { not: null } },
       });
     } catch {
-      this.logger.error('Workspace integration migration is not applied. Run prisma migrate deploy before starting Telegram connections.');
-      return;
+      this.logger.warn('Could not query integrations table; falling back to TELEGRAM_BOT_TOKEN if set.');
     }
     for (const integration of integrations) {
       try {
@@ -46,6 +47,21 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           data: { status: 'ERROR', lastError: 'Could not reconnect this bot. Check its token in workspace settings.' },
         });
       }
+    }
+
+    if (this.config.telegramBotToken) {
+      try {
+        const defaultOrg = await this.prisma.getOrCreateDefaultOrganization();
+        if (!this.bots.has(defaultOrg.id)) {
+          const username = await this.connectWorkspace(defaultOrg.id, this.config.telegramBotToken);
+          this.logger.log(`🤖 Telegram bot @${username} connected from TELEGRAM_BOT_TOKEN in .env`);
+        }
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.error(`Failed to connect TELEGRAM_BOT_TOKEN from .env: ${message}`);
+      }
+    } else if (this.bots.size === 0) {
+      this.logger.warn('No TELEGRAM_BOT_TOKEN set in .env and no stored Telegram bots found.');
     }
   }
 
