@@ -64,7 +64,7 @@ export class RagService {
       await this.prisma.$executeRaw`
         INSERT INTO document_chunks (id, "documentId", "chunkIndex", content, metadata, embedding, "createdAt")
         VALUES (
-          uuid_generate_v4(), 
+          pg_catalog.gen_random_uuid(), 
           ${doc.id}::uuid, 
           ${i}, 
           ${chunkText}, 
